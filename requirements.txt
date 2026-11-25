@@ -1,0 +1,8 @@
+# Dependencies for the daily alert (and the rest of the scanner).
+# matplotlib/mplfinance are only needed by trend_dashboard.py and
+# chart_viewer.py, which the scheduled alert does not import.
+
+pandas>=2.2,<4
+numpy>=1.26,<3
+requests>=2.31,<3
+yfinance>=0.2.40

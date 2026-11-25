@@ -1,0 +1,79 @@
+name: Daily NIFTY alert
+
+# Runs on GitHub's servers, so the alert is delivered whether or not the
+# laptop is switched on.
+#
+# 13:00 UTC = 18:30 IST, the weekday post-close slot. GitHub can start
+# scheduled jobs a few minutes late, so a second slot at 20:30 IST catches
+# missed runs; daily_alert.py skips a session that was already sent.
+on:
+  schedule:
+    - cron: "30 13 * * 1-5"
+    - cron: "0 15 * * 1-5"
+  workflow_dispatch:
+    inputs:
+      reason:
+        description: "Why are you running this by hand?"
+        required: false
+        default: "manual test"
+
+permissions:
+  contents: write
+
+concurrency:
+  group: daily-alert
+  cancel-in-progress: false
+
+jobs:
+  alert:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - name: Check out the repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+
+      - name: Install dependencies
+        run: pip install -r requirements.txt
+
+      - name: Send the digest
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python daily_alert.py --quiet
+
+      # The script remembers which session it sent. Committing that file back
+      # keeps the duplicate guard working across runs, and the commit also
+      # stops GitHub disabling the schedule after 60 days without activity.
+      - name: Save the sent-session state
+        if: always()
+        run: |
+          if [ ! -f alert_state.json ]; then
+            echo "No state file to save"
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -f alert_state.json
+          if git diff --cached --quiet; then
+            echo "State unchanged"
+            exit 0
+          fi
+          git commit -m "chore: record sent alert session"
+          git pull --rebase --autostash origin "${GITHUB_REF_NAME}"
+          git push origin "HEAD:${GITHUB_REF_NAME}"
+
+      - name: Upload the log
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: daily-alert-log
+          path: logs/
+          retention-days: 14
+          if-no-files-found: ignore
