@@ -9,6 +9,7 @@ __pycache__/
 # Local secrets
 .env
 .env.*
+!.env.example
 .dev.vars
 
 # Attachments and tool state
@@ -18,6 +19,8 @@ __pycache__/
 # Generated output
 trend_dashboard.png
 *.log
+logs/
+alert_state.json
 
 # OS junk
 Thumbs.db
