@@ -1,0 +1,27 @@
+{
+  "fingerprint": "32114e67c201",
+  "generated_at": "2026-11-25T15:39:47.195345+00:00",
+  "config": {
+    "cost_bps": 5.0,
+    "horizons": [
+      1,
+      3,
+      5,
+      10,
+      20
+    ],
+    "primary_horizon": 5,
+    "htf_filter": null,
+    "context": "default"
+  },
+  "rows": 900,
+  "data_start": "2007-11-28 00:00:00",
+  "data_end": "2026-11-25 00:00:00",
+  "horizons": [
+    1,
+    3,
+    5,
+    10,
+    20
+  ]
+}
