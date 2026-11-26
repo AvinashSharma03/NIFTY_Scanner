@@ -41,7 +41,7 @@ from backtest.pattern_stats import load_pattern_stats
 IST = timezone(timedelta(hours=5, minutes=30))
 STATE_PATH = ROOT / "alert_state.json"
 LOG_DIR = ROOT / "logs"
-MARKET_CLOSE = time(15, 35)
+MARKET_CLOSE = time(15, 30)
 
 logger = logging.getLogger("daily_alert")
 
@@ -62,7 +62,10 @@ def parse_args():
     parser.add_argument(
         "--no-refresh",
         action="store_true",
-        help="Use the cached nifty_history.csv without downloading.",
+        help=(
+            "Use the cached nifty_history.csv and macro_context.csv "
+            "without downloading."
+        ),
     )
     parser.add_argument(
         "--force",
@@ -208,7 +211,9 @@ def main():
 
         if not args.date and session.date() != now.date():
             logger.info(
-                "No new session: latest completed candle is %s",
+                "No new session yet: latest completed candle is %s. "
+                "Yahoo may not have published today's bar; the next "
+                "scheduled slot will retry.",
                 session.date(),
             )
             return 0
@@ -224,7 +229,7 @@ def main():
 
         stats = load_pattern_stats()
 
-        frame = prepare_frame(df)
+        frame = prepare_frame(df, refresh_macro=not args.no_refresh)
         message = build_message(
             frame, stats, session, stale=stale
         )

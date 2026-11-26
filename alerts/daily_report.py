@@ -1,37 +1,84 @@
-"""Compose the daily NIFTY digest.
+"""Compose the post-close NIFTY digest.
 
-This adds no new analysis. It runs the existing pattern, context, confluence
-and trend-dynamics stack on the completed daily candle and turns the result
-into a short, readable Telegram message.
+The analysis is the existing pattern, context, confluence and trend stack run
+on the completed daily candle. This module turns the result into a short
+Telegram message and adds only the backdrop read: whether the macro factors
+and the higher timeframes agree with the shape that just formed.
+
+Patterns are reported *as they form*. A hammer or hanging man is only
+confirmed by the next session's open, which does not exist yet when this runs
+at 15:30 IST, so those setups are labelled "awaits next open" instead of
+being dropped.
 """
 
 from __future__ import annotations
 
 import logging
-from html import escape
 
 import pandas as pd
 
-from backtest.event_study import add_macro_context, collect_signals
+from backtest.event_study import add_macro_context
+from evaluation.confirmation import (
+    add_hammer_hanging_man_confirmation,
+    add_inverted_hammer_confirmation,
+)
 from evaluation.indicator_confluence import add_confluence
+from market_context.alignment import (
+    aligns_with,
+    htf_read,
+    macro_aligns,
+    macro_read,
+)
+from market_context.timeframe_context import SETUP_DIRECTION
 from market_context.trend_dynamics import add_trend_dynamics
+from patterns.book_double_patterns import INVALIDATION_COLUMN as DOUBLE_INVALIDATION
+from patterns.book_triple_patterns import INVALIDATION_COLUMN as TRIPLE_INVALIDATION
 
 
 HORIZON = 5
-MAX_SETUPS = 6
+MAX_SETUPS = 4
 TREND_LABELS = ("2W", "1M", "3M", "6M")
+
+# The book's next-session confirmation for the Chapter 6 shapes.
+CONFIRMATIONS = {
+    "Hammer_Setup": "Hammer_Confirmed",
+    "Hanging_Man_Setup": "Hanging_Man_Confirmed",
+    "Bullish_Inverted_Hammer_Setup": "Bullish_Inverted_Hammer_Confirmed",
+    "Bearish_Inverted_Hammer_Setup": "Bearish_Inverted_Hammer_Confirmed",
+}
+
+# Setups whose failure level is not in a pattern module.
+LEVELS = {
+    "Hammer_Setup": "Low",
+    "Hanging_Man_Setup": "High",
+    "Bullish_Belt_Hold_Setup": "Low",
+    "Bearish_Belt_Hold_Setup": "High",
+}
+
+LEVELS.update(
+    {f"{pattern}_Setup": column for pattern, column in DOUBLE_INVALIDATION.items()}
+)
+LEVELS.update(
+    {f"{pattern}_Setup": column for pattern, column in TRIPLE_INVALIDATION.items()}
+)
 
 logger = logging.getLogger(__name__)
 
 
-def prepare_frame(df):
+def prepare_frame(df, refresh_macro=False):
     """Run the same stack the backtest uses, without look-ahead changes."""
 
     df = add_confluence(df)
+    # Confirmation columns only read the next session; they are needed to say
+    # whether a shape formed today still waits for the next open.
+    df = add_hammer_hanging_man_confirmation(df)
+    df = add_inverted_hammer_confirmation(df)
     df = add_trend_dynamics(df)
 
     try:
-        df = add_macro_context(df)
+        df = add_macro_context(
+            df, config={"macro_refresh": bool(refresh_macro)}
+        )
     except Exception:
         # Macro context is descriptive here; a stale or missing CSV must not
         # stop the daily alert.
@@ -124,55 +171,176 @@ def _dynamics_text(row):
     return ""
 
 
-def _setup_lines(df, session, stats):
-    """Format today's qualified setups with risk level and history."""
+def _direction(row, column, pattern):
+    """Direction of a setup column, or an empty string when it has none."""
 
-    signals = collect_signals(df)
-    todays = [signal for signal in signals if signal["Signal_Date"] == session]
+    named = row.get(f"{column}_Direction")
 
-    if not todays:
-        return ["No qualified setups on this candle."]
+    if isinstance(named, str) and named:
+        return named
+
+    if pattern.startswith("Bullish_"):
+        return "Bullish"
+
+    if pattern.startswith("Bearish_"):
+        return "Bearish"
+
+    return SETUP_DIRECTION.get(column, "")
+
+
+def _level(row, column, pattern, direction):
+    """The book's failure level, falling back to the signal candle's extreme."""
+
+    level_column = LEVELS.get(column)
+
+    if level_column in row.index:
+        value = row.get(level_column)
+        if pd.notna(value):
+            return float(value)
+
+    # A bullish signal dies when its low breaks; a bearish one at its high.
+    if direction == "Bullish":
+        return float(row["Low"]) if pd.notna(row.get("Low")) else None
+
+    if direction == "Bearish":
+        return float(row["High"]) if pd.notna(row.get("High")) else None
+
+    return None
+
+
+def _confirmation(df, session, column):
+    """Whether a setup still waits for its next-session confirmation."""
+
+    confirmed = CONFIRMATIONS.get(column)
+
+    if not confirmed or confirmed not in df.columns:
+        return ""
+
+    position = df.index.get_loc(session)
+
+    if position == len(df) - 1:
+        return "awaits next open"
+
+    return "confirmed" if bool(df[confirmed].iloc[position]) else "unconfirmed"
+
+
+def _forming_setups(df, session):
+    """Every setup that fired on this candle, most confirmed first."""
+
+    row = df.loc[session]
+    entries = []
+
+    for column in df.columns:
+
+        if not column.endswith("_Setup"):
+            continue
+
+        value = row.get(column)
+
+        if value is None or pd.isna(value) or not bool(value):
+            continue
+
+        pattern = column[: -len("_Setup")]
+        direction = _direction(row, column, pattern)
+        count = row.get(f"{pattern}_Indicator_Count")
+
+        entries.append(
+            {
+                "pattern": pattern,
+                "direction": direction,
+                "level": _level(row, column, pattern, direction),
+                "confirmations": int(count) if pd.notna(count) else None,
+                "confirmation": _confirmation(df, session, column),
+            }
+        )
+
+    entries.sort(
+        key=lambda entry: (
+            entry["confirmations"] if entry["confirmations"] is not None else -1
+        ),
+        reverse=True,
+    )
+
+    return entries
+
+
+def _setup_lines(setups, stats):
+    """Format today's setups with risk level and history."""
+
+    if not setups:
+        return ["No pattern setup on this candle."]
 
     lines = []
     by_pattern = _stats_index(stats)
 
-    for signal in todays[:MAX_SETUPS]:
+    for entry in setups[:MAX_SETUPS]:
 
-        pattern = signal["Pattern"]
-        direction = signal["Direction"]
-        family = signal["Family"]
-        level = signal["Invalidation"]
+        name = entry["pattern"].replace("_", " ")
+        direction = entry["direction"] or "context only"
 
-        line = (
-            f"• <b>{escape(pattern)}</b> — {direction} {family}"
-            f" · fail {level:,.2f}"
-        )
+        line = f"• <b>{name}</b> — {direction}"
 
-        line += f"\n  {_stat_text(by_pattern.get(pattern))}"
+        if entry["level"] is not None:
+            line += f" · fail {entry['level']:,.2f}"
 
-        agreement = []
+        tail = [_stat_text(by_pattern.get(entry["pattern"]))]
 
-        if signal.get("HTF_Weekly_Agree"):
-            agreement.append("W ✓")
-        if signal.get("HTF_Monthly_Agree"):
-            agreement.append("M ✓")
+        if entry["confirmation"]:
+            tail.append(entry["confirmation"])
 
-        if agreement:
-            line += " · " + " ".join(agreement)
+        if entry["confirmations"] is not None:
+            tail.append(f"confirmations {entry['confirmations']}")
 
-        count = df.at[session, f"{pattern}_Indicator_Count"] if (
-            f"{pattern}_Indicator_Count" in df.columns
-        ) else None
-
-        if count is not None and pd.notna(count):
-            line += f" · confirmations {int(count)}"
+        line += "\n  " + " · ".join(tail)
 
         lines.append(line)
 
-    if len(todays) > MAX_SETUPS:
-        lines.append(f"…and {len(todays) - MAX_SETUPS} more setup(s).")
+    if len(setups) > MAX_SETUPS:
+        lines.append(f"…and {len(setups) - MAX_SETUPS} more setup(s).")
 
     return lines
+
+
+def _symbol(verdict, available=True):
+    """Tick, cross, or the word for a backdrop with no lean."""
+
+    if verdict is None:
+        return "neutral" if available else "n/a"
+
+    return "✓" if verdict else "✗"
+
+
+def _read_text(setups, macro, htf):
+    """One line: direction, then whether the backdrop agrees with it."""
+
+    if not setups:
+        return f"No directional setup · macro {macro['label'].lower()}"
+
+    primary = setups[0]
+    direction = primary["direction"]
+
+    if direction not in ("Bullish", "Bearish"):
+        return f"Context shape only · macro {macro['label'].lower()}"
+
+    checks = [macro_aligns(direction, macro)]
+    tags = ["macro " + _symbol(checks[0], available=bool(macro["count"]))]
+
+    for label, bias in (("W", htf["weekly"]), ("M", htf["monthly"])):
+        verdict = aligns_with(direction, bias)
+        checks.append(verdict)
+        tags.append(f"{label} " + _symbol(verdict, available=bias is not None))
+
+    known = [check for check in checks if check is not None]
+    agreed = sum(1 for check in known if check)
+    verdict = (
+        f"backdrop {agreed} of {len(known)} agree"
+        if known
+        else "backdrop neutral"
+    )
+
+    name = primary["pattern"].replace("_", " ").lower()
+
+    return f"<b>{direction}</b> {name} · {verdict}: " + " · ".join(tags)
 
 
 def _interesting_notes(df, session, row):
@@ -267,6 +435,16 @@ def build_message(df, stats, session, stale=False):
     else:
         change_text = "first session in the series"
 
+    setups = _forming_setups(df, session)
+
+    try:
+        macro = macro_read(df, session)
+        htf = htf_read(df, session)
+    except Exception:
+        logger.warning("Backdrop read unavailable", exc_info=True)
+        macro = {"lines": [], "label": "Unavailable", "supportive": 0, "count": 0}
+        htf = {"weekly": None, "monthly": None, "text": ""}
+
     lines = []
 
     if stale:
@@ -276,11 +454,14 @@ def build_message(df, stats, session, stale=False):
     lines.append(f"Close <b>{close:,.2f}</b>  {change_text}")
     lines.append(f"Range {low:,.2f} – {high:,.2f}")
 
+    lines.append("\n<b>Read</b>")
+    lines.append(_read_text(setups, macro, htf))
+
     lines.append("\n<b>Daily trend</b>")
     lines.append(_trend_text(row))
     lines.append(
         f"Pattern context (prior close): "
-        f"<b>{escape(str(row.get('Market_Environment', 'n/a')))}</b>"
+        f"<b>{row.get('Market_Environment', 'n/a')}</b>"
     )
     lines.append(_ma_text(row))
 
@@ -301,13 +482,28 @@ def build_message(df, stats, session, stale=False):
 
     dynamics = _dynamics_text(row)
     if dynamics:
-        lines.append(f"Dynamics: <b>{escape(dynamics)}</b>")
+        lines.append(f"Dynamics: <b>{dynamics}</b>")
 
-    lines.append("\n<b>Setups on this candle</b>")
-    lines.extend(_setup_lines(df, session, stats))
+    lines.append("\n<b>Patterns forming today</b>")
+    lines.extend(_setup_lines(setups, stats))
+
+    lines.append("\n<b>Macro backdrop</b>")
+
+    if macro["lines"]:
+        lines.append(
+            f"<b>{macro['label']}</b> — {macro['supportive']} of "
+            f"{macro['count']} factors supportive"
+        )
+        lines.extend(macro["lines"])
+    else:
+        lines.append("Macro series unavailable this run.")
+
+    if htf["text"]:
+        lines.append(f"\n<b>Higher timeframes</b>")
+        lines.append(htf["text"])
 
     lines.append("\n<b>Worth noting</b>")
-    lines.extend(f"• {escape(note)}" for note in _interesting_notes(df, session, row))
+    lines.extend(f"• {note}" for note in _interesting_notes(df, session, row))
 
     lines.append(
         f"\n<i>Yahoo Finance ^NSEI · {len(df):,} sessions. "

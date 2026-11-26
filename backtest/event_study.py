@@ -62,6 +62,9 @@ DEFAULT_CONFIG = {
     # direction agrees with that higher-timeframe bias.
     "htf_filter": None,
     "timeframes": ("Weekly", "Monthly"),
+    # The daily alert downloads the macro series so the backdrop is current;
+    # the backtest keeps using the cached file.
+    "macro_refresh": False,
 }
 
 MACRO_TICKERS = {
@@ -195,7 +198,13 @@ def add_macro_context(df, config=None):
     if config:
         cfg.update(config)
 
-    macro = fetch_macro(cfg["macro_path"])
+    try:
+        macro = fetch_macro(
+            cfg["macro_path"], refresh=cfg.get("macro_refresh", False)
+        )
+    except Exception:
+        # A failed download must not lose the cached series.
+        macro = fetch_macro(cfg["macro_path"])
 
     if not macro.empty:
         aligned = macro.reindex(df.index).ffill()

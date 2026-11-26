@@ -6,9 +6,18 @@ I think we should take multiple range of past sessions like last 2 weeks, last o
 ## Daily Telegram alert without the laptop
 
 `.github/workflows/daily-alert.yml` runs `daily_alert.py` on GitHub's
-servers at 18:30 IST on weekdays, plus a 20:30 IST backup slot. Nothing runs
-on this PC, so the laptop can be off. `run_daily_alert.bat` and the Windows
-Task Scheduler entry stay as a manual fallback.
+servers at 15:30 IST, just after the NSE close, with retries at 15:55 and
+16:30 IST in case GitHub starts late or Yahoo publishes the finished daily
+bar late. Nothing runs on this PC, so the laptop can be off.
+`run_daily_alert.bat` and the Windows Task Scheduler entry stay as a manual
+fallback.
+
+The digest is built on the daily candle: the setups that formed on it, the
+daily trend and indicators, a three-factor macro read (India VIX, USD/INR,
+Brent) and the weekly/monthly bias, with one line saying whether the backdrop
+agrees with the shape. A hammer or hanging man needs the next session's open
+to confirm, so at 15:30 it is reported as "awaits next open" rather than
+dropped.
 
 One-time setup (all in a browser, no extra tools):
 
