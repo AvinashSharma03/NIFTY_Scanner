@@ -13,12 +13,17 @@ Task Scheduler entry stay as a manual fallback.
 One-time setup (all in a browser, no extra tools):
 
 1. Create an empty repository on GitHub (no README, no .gitignore).
-2. Point this project at it and push:
+2. Point this project at it and push. This project's branch is `master`, so
+   publish it as the repository's default branch `main`; scheduled workflows
+   only run from the default branch:
 
    ```
    git remote add github https://github.com/<your-user>/<repo>.git
-   git push -u github master
+   git push -u github master:main
    ```
+
+   If `github` already exists from an earlier attempt, fix its address with
+   `git remote set-url github https://github.com/<your-user>/<repo>.git`.
 
 3. Repository **Settings -> Secrets and variables -> Actions -> New repository
    secret** and add both:
