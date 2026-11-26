@@ -48,6 +48,13 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python daily_alert.py --quiet
 
+      # Surface the reason on the run page itself; the script logs to a file
+      # when --quiet is used, so a failed send would otherwise be invisible
+      # without downloading the artifact.
+      - name: Show the alert log when the send fails
+        if: failure()
+        run: tail -n 40 logs/daily_alert.log || echo "No log file"
+
       # The script remembers which session it sent. Committing that file back
       # keeps the duplicate guard working across runs, and the commit also
       # stops GitHub disabling the schedule after 60 days without activity.
