@@ -19,6 +19,7 @@ on:
 
 permissions:
   contents: write
+  issues: write
 
 concurrency:
   group: daily-alert
@@ -54,6 +55,24 @@ jobs:
       - name: Show the alert log when the send fails
         if: failure()
         run: tail -n 40 logs/daily_alert.log || echo "No log file"
+
+      # A failed run is hard to inspect without downloading the artifact, so
+      # file the log tail as an issue where it can be read directly.
+      - name: Report the failure as an issue
+        if: failure()
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          {
+            echo "Workflow run: $GITHUB_SERVER_URL/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID"
+            echo
+            echo '```'
+            tail -n 40 logs/daily_alert.log 2>/dev/null || echo "No log file"
+            echo '```'
+          } > /tmp/failure.md
+          gh issue create \
+            --title "Daily alert failed: $(date -u +%Y-%m-%d)" \
+            --body-file /tmp/failure.md || true
 
       # The script remembers which session it sent. Committing that file back
       # keeps the duplicate guard working across runs, and the commit also
