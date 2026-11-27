@@ -22,6 +22,13 @@ trend_dashboard.png
 logs/
 alert_state.json
 
+# Trade agent (trade_sync/README.md)
+trade_sync_state.json
+trade_sync_bot_offset.txt
+trade_sync/*.session
+trade_sync/*.session-journal
+calls.txt
+
 # OS junk
 Thumbs.db
 .DS_Store

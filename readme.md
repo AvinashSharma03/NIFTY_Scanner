@@ -14,10 +14,11 @@ fallback.
 
 The digest is built on the daily candle: the setups that formed on it, the
 daily trend and indicators, a three-factor macro read (India VIX, USD/INR,
-Brent) and the weekly/monthly bias, with one line saying whether the backdrop
-agrees with the shape. A hammer or hanging man needs the next session's open
-to confirm, so at 15:30 it is reported as "awaits next open" rather than
-dropped.
+Brent), the weekly/monthly bias and a sector pulse (which NIFTY sectors are
+leading or lagging, with 1-day and 1-month performance), with one line saying
+whether the backdrop agrees with the shape. A hammer or hanging man needs the
+next session's open to confirm, so at 15:30 it is reported as "awaits next
+open" rather than dropped.
 
 One-time setup (all in a browser, no extra tools):
 
@@ -57,3 +58,15 @@ Notes:
 - A private repository uses a few Actions minutes per run (2,000 free per
   month); a public repository is unmetered.
 - Logs are attached to each run as the `daily-alert-log` artifact.
+
+## Telegram trading group -> Delta Exchange
+
+`trade_sync/` reads a private Telegram group, parses each trade call into a
+symbol, side, entry, stop and targets, and places the matching order on Delta
+Exchange within about a second. It is a dry run until `--live` (or
+`TRADE_EXECUTE=true`), refuses calls without a stop, checks that the stop and
+targets are on the correct side of the entry, sizes from the account balance and
+the stop distance, and logs every decision to `logs/trade_sync.jsonl`.
+
+Setup, message formats and limits are in `trade_sync/README.md`; offline tests
+are `venv\Scripts\python.exe test_trade_sync.py`.
