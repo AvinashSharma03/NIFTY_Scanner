@@ -3,26 +3,40 @@ name: Daily NIFTY alert
 # Runs on GitHub's servers, so the alert is delivered whether or not the
 # laptop is switched on.
 #
-# 10:00 UTC = 15:30 IST, just after the NSE close. GitHub starts scheduled
-# jobs late and Yahoo needs a few minutes to publish the finished daily bar,
-# so two later slots retry; daily_alert.py skips a session already sent and
-# exits quietly when today's candle is not available yet.
+# 10:00 UTC = 15:30 IST, just after the NSE close. GitHub's scheduler is
+# best effort: it delays individual triggers and sometimes drops them
+# outright, which is why there is no single send slot. Instead the digest is
+# attempted every 15 minutes from the close until 18:00 IST, and the script
+# skips instantly once today's session is in alert_state.json, so the extra
+# slots cost almost nothing and a dropped trigger is covered by the next one.
+#
+# 13:00 UTC = 18:30 IST is the last chance: it sends the digest if everything
+# earlier was missed, then the watchdog messages the chat and files an issue
+# when a closed session still has no digest.
+
 on:
   schedule:
-    - cron: "0 10 * * 1-5"
-    - cron: "25 10 * * 1-5"
-    - cron: "0 11 * * 1-5"
+    - cron: "*/15 10-11 * * 1-5"
+    - cron: "0,15,30 12 * * 1-5"
+    - cron: "0 13 * * 1-5"
   workflow_dispatch:
     inputs:
       reason:
         description: "Why are you running this by hand?"
         required: false
         default: "manual test"
+      watchdog:
+        description: "Also run the missed-digest check"
+        type: boolean
+        required: false
+        default: false
 
 permissions:
   contents: write
   issues: write
 
+# Serialise the slots: two at once could both decide to send before either
+# writes the state file.
 concurrency:
   group: daily-alert
   cancel-in-progress: false
@@ -51,10 +65,19 @@ jobs:
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
         run: python daily_alert.py --quiet
 
+      # The last slot of the day: if the session closed and no digest exists,
+      # say so in the chat instead of ending the day silently.
+      - name: Alarm when the digest never went out
+        if: github.event.schedule == '0 13 * * 1-5' || inputs.watchdog == true
+        env:
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: python daily_alert.py --watchdog --quiet
+
       # Surface the reason on the run page itself; the script logs to a file
       # when --quiet is used, so a failed send would otherwise be invisible
       # without downloading the artifact.
-      - name: Show the alert log when the send fails
+      - name: Show the alert log when the run fails
         if: failure()
         run: tail -n 40 logs/daily_alert.log || echo "No log file"
 

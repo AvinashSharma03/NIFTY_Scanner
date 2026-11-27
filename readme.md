@@ -6,11 +6,18 @@ I think we should take multiple range of past sessions like last 2 weeks, last o
 ## Daily Telegram alert without the laptop
 
 `.github/workflows/daily-alert.yml` runs `daily_alert.py` on GitHub's
-servers at 15:30 IST, just after the NSE close, with retries at 15:55 and
-16:30 IST in case GitHub starts late or Yahoo publishes the finished daily
-bar late. Nothing runs on this PC, so the laptop can be off.
+servers, so nothing runs on this PC and the laptop can be off.
 `run_daily_alert.bat` and the Windows Task Scheduler entry stay as a manual
 fallback.
+
+The first attempt is at 15:30 IST, just after the NSE close. GitHub's
+scheduler is best effort and silently drops or delays individual triggers, so
+the digest is attempted every 15 minutes until 18:00 IST and once more at
+18:30 IST. The script is idempotent — it skips instantly when today's session
+is already in `alert_state.json` — so the extra slots are cheap and a dropped
+trigger is simply picked up by the next one. The 18:30 slot also runs the
+watchdog: if the session closed and no digest exists, it messages the chat and
+files an issue instead of letting the day pass silently.
 
 The digest is built on the daily candle: the setups that formed on it, the
 daily trend and indicators, a three-factor macro read (India VIX, USD/INR,
@@ -50,8 +57,11 @@ One-time setup (all in a browser, no extra tools):
 
 Notes:
 
-- GitHub runs cron on UTC and can start late; the job uses the latest
-  completed session and skips one it already sent.
+- GitHub runs cron on UTC and can start late or skip a trigger outright; the
+  job uses the latest completed session, skips one it already sent, and the
+  18:30 IST slot tells you when a whole day was missed.
+- To check the pipeline by hand without waiting for the close, run the
+  workflow with *Also run the missed-digest check* ticked.
 - `alert_state.json` (which session was sent) is committed back by the job
   with the built-in token. That commit also stops GitHub pausing the schedule
   after 60 days of repository inactivity.

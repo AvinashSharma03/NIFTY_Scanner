@@ -77,6 +77,14 @@ def parse_args():
         action="store_true",
         help="Only write to logs/daily_alert.log.",
     )
+    parser.add_argument(
+        "--watchdog",
+        action="store_true",
+        help=(
+            "Run late in the day: warn when today's session closed but no "
+            "digest was sent. Exits 1 when the digest is missing."
+        ),
+    )
     return parser.parse_args()
 
 
@@ -160,6 +168,91 @@ def drop_partial_session(df):
     return df
 
 
+def already_sent_today():
+    """Whether today's session is already in the state file.
+
+    The scheduled slots run every 15 minutes; after the digest goes out the
+    remaining ones should cost a state-file read, not a Yahoo download.
+    """
+
+    return (
+        read_state().get("last_sent_session")
+        == datetime.now(IST).date().isoformat()
+    )
+
+
+def watchdog(token, chat_id, dry_run=False):
+    """Warn when a closed session never got a digest.
+
+    GitHub drops scheduled triggers silently, so a day can pass with no run
+    and no failure. This runs on the last slot: if the session closed, the
+    state file has nothing for it, and no warning was sent yet, it messages
+    the chat and exits non-zero so the workflow files an issue.
+    """
+
+    try:
+        df = fetch_history()
+    except Exception:
+        logger.exception("Watchdog: could not read the NIFTY history")
+        return 1
+
+    if df.empty:
+        logger.error("Watchdog: NIFTY history is empty")
+        return 1
+
+    df = drop_partial_session(df)
+
+    if df.empty:
+        logger.error("Watchdog: no completed sessions")
+        return 1
+
+    session = df.index[-1]
+    today = datetime.now(IST).date()
+
+    if session.date() != today:
+        # Holiday, or Yahoo never published today's bar: nothing is missing.
+        logger.info(
+            "Watchdog: no session for %s (latest is %s); nothing to send",
+            today,
+            session.date(),
+        )
+        return 0
+
+    session_text = session.strftime("%Y-%m-%d")
+    state = read_state()
+
+    if state.get("last_sent_session") == session_text:
+        logger.info("Watchdog: digest for %s confirmed sent", session_text)
+        return 0
+
+    warning = (
+        "⚠️ <b>No NIFTY digest today</b>\n"
+        f"The {session_text} session closed but no alert went out — every "
+        "scheduled slot failed or was dropped.\n"
+        "Open Actions → Daily NIFTY alert → Run workflow to send it."
+    )
+
+    if dry_run:
+        print(warning)
+        logger.info("Watchdog dry run (%s not sent)", session_text)
+        return 0
+
+    logger.error("Watchdog: no digest was sent for %s", session_text)
+
+    already_warned = state.get("last_missed_session") == session_text
+
+    if not already_warned and token and chat_id:
+        try:
+            send_message(warning, token, chat_id)
+        except TelegramError:
+            logger.exception("Watchdog: could not send the warning")
+
+    state["last_missed_session"] = session_text
+    STATE_PATH.write_text(json.dumps(state, indent=2), encoding="utf-8")
+
+    return 1
+
+
 def notify_failure(detail, token, chat_id):
     if not token or not chat_id:
         return
@@ -193,6 +286,13 @@ def main():
             logger.error(message)
             print(message, file=sys.stderr)
             return 2
+
+    if args.watchdog:
+        return watchdog(token, chat_id, dry_run=args.dry_run)
+
+    if not args.date and not args.force and already_sent_today():
+        logger.info("Today's digest was already sent; skipping this slot")
+        return 0
 
     try:
         df, stale = load_data(args.no_refresh)
