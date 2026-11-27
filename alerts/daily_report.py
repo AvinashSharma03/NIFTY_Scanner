@@ -29,6 +29,7 @@ from market_context.alignment import (
     macro_aligns,
     macro_read,
 )
+from market_context.sectors import sector_read
 from market_context.timeframe_context import SETUP_DIRECTION
 from market_context.trend_dynamics import add_trend_dynamics
 from patterns.book_double_patterns import INVALIDATION_COLUMN as DOUBLE_INVALIDATION
@@ -415,7 +416,7 @@ def _interesting_notes(df, session, row):
     return notes
 
 
-def build_message(df, stats, session, stale=False):
+def build_message(df, stats, session, stale=False, sector_refresh=False):
     """Return the complete HTML message for one completed session."""
 
     session = pd.Timestamp(session)
@@ -444,6 +445,12 @@ def build_message(df, stats, session, stale=False):
         logger.warning("Backdrop read unavailable", exc_info=True)
         macro = {"lines": [], "label": "Unavailable", "supportive": 0, "count": 0}
         htf = {"weekly": None, "monthly": None, "text": ""}
+
+    try:
+        sector = sector_read(session, df, refresh=sector_refresh)
+    except Exception:
+        logger.warning("Sector read unavailable", exc_info=True)
+        sector = {"available": False, "lines": [], "rows": []}
 
     lines = []
 
@@ -501,6 +508,10 @@ def build_message(df, stats, session, stale=False):
     if htf["text"]:
         lines.append(f"\n<b>Higher timeframes</b>")
         lines.append(htf["text"])
+
+    if sector.get("available") and sector.get("lines"):
+        lines.append("\n<b>Sector pulse</b> (1D / 1M)")
+        lines.extend(sector["lines"])
 
     lines.append("\n<b>Worth noting</b>")
     lines.extend(f"• {note}" for note in _interesting_notes(df, session, row))

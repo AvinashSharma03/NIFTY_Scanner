@@ -231,7 +231,8 @@ def main():
 
         frame = prepare_frame(df, refresh_macro=not args.no_refresh)
         message = build_message(
-            frame, stats, session, stale=stale
+            frame, stats, session, stale=stale,
+            sector_refresh=not args.no_refresh,
         )
 
         if args.dry_run:
