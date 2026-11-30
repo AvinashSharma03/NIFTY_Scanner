@@ -3,22 +3,26 @@ name: Daily NIFTY alert
 # Runs on GitHub's servers, so the alert is delivered whether or not the
 # laptop is switched on.
 #
-# 10:00 UTC = 15:30 IST, just after the NSE close. GitHub's scheduler is
-# best effort: it delays individual triggers and sometimes drops them
-# outright, which is why there is no single send slot. Instead the digest is
-# attempted every 15 minutes from the close until 18:00 IST, and the script
-# skips instantly once today's session is in alert_state.json, so the extra
-# slots cost almost nothing and a dropped trigger is covered by the next one.
+# 10:00 UTC = 15:30 IST, just after the NSE close. GitHub's scheduler here is
+# not just best effort, it is badly backlogged: the slots meant for 13:00 UTC
+# on 2026-11-27 were finally created at 20:18, 20:29 and 21:46 UTC, seven to
+# eight hours late, and on 2026-11-30 no slot ran at all before the market had
+# been closed for hours. So the window is deliberately long: a digest for
+# today's session is still wanted later the same day (the script refuses to
+# send once the date has rolled over), and the state file makes the extra
+# slots cost a JSON read each.
 #
-# 13:00 UTC = 18:30 IST is the last chance: it sends the digest if everything
+# 21:00 and 22:00 IST are the last chances: they send the digest if everything
 # earlier was missed, then the watchdog messages the chat and files an issue
 # when a closed session still has no digest.
 
 on:
   schedule:
-    - cron: "*/15 10-11 * * 1-5"
-    - cron: "0,15,30 12 * * 1-5"
-    - cron: "0 13 * * 1-5"
+    - cron: "*/15 10-12 * * 1-5"
+    - cron: "0,30 13 * * 1-5"
+    - cron: "0,30 14 * * 1-5"
+    - cron: "0,30 15 * * 1-5"
+    - cron: "0 16 * * 1-5"
   workflow_dispatch:
     inputs:
       reason:
@@ -57,18 +61,32 @@ jobs:
           cache: pip
 
       - name: Install dependencies
-        run: pip install -r requirements.txt
+        run: pip install --retries 5 --timeout 60 -r requirements.txt
 
+      # A trigger is scarce here (see the header), so a transient Yahoo or
+      # network failure gets two more chances instead of losing the day. The
+      # state guard makes a repeat attempt a no-op once the digest is out.
       - name: Send the digest
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
-        run: python daily_alert.py --quiet
+        run: |
+          for attempt in 1 2 3; do
+            if python daily_alert.py --quiet; then
+              exit 0
+            fi
+            echo "Digest attempt $attempt failed; retrying in 30s"
+            sleep 30
+          done
+          exit 1
 
-      # The last slot of the day: if the session closed and no digest exists,
+      # The last slots of the day: if the session closed and no digest exists,
       # say so in the chat instead of ending the day silently.
       - name: Alarm when the digest never went out
-        if: github.event.schedule == '0 13 * * 1-5' || inputs.watchdog == true
+        if: >-
+          github.event.schedule == '0 15 * * 1-5' ||
+          github.event.schedule == '0 16 * * 1-5' ||
+          inputs.watchdog == true
         env:
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
@@ -117,8 +135,17 @@ jobs:
             exit 0
           fi
           git commit -m "chore: record sent alert session"
-          git pull --rebase --autostash origin "${GITHUB_REF_NAME}"
-          git push origin "HEAD:${GITHUB_REF_NAME}"
+          # Losing this push loses the duplicate guard, so a transient git
+          # failure is retried rather than left to the next slot.
+          for attempt in 1 2 3; do
+            git pull --rebase --autostash origin "${GITHUB_REF_NAME}"
+            if git push origin "HEAD:${GITHUB_REF_NAME}"; then
+              exit 0
+            fi
+            echo "State push attempt $attempt failed; retrying in 10s"
+            sleep 10
+          done
+          exit 1
 
       - name: Upload the log
         if: always()

@@ -6,6 +6,7 @@ never written to logs or included in error messages.
 
 from __future__ import annotations
 
+import logging
 import os
 import time
 from pathlib import Path
@@ -15,6 +16,14 @@ import requests
 
 API_URL = "https://api.telegram.org/bot{token}/sendMessage"
 MAX_MESSAGE = 3900
+
+# A dropped connection or a 5xx from Telegram used to lose the whole day's
+# digest, and the next trigger is not guaranteed: GitHub's scheduler in this
+# repo has run hours late. Retrying inside the send is the cheap insurance.
+ATTEMPTS = 4
+RETRY_STATUS = {408, 429, 500, 502, 503, 504}
+
+logger = logging.getLogger(__name__)
 
 
 class TelegramError(RuntimeError):
@@ -98,45 +107,77 @@ def send_message(text, token, chat_id):
 
     for chunk in split_message(text):
 
-        payload = {
-            "chat_id": chat_id,
-            "text": chunk,
-            "parse_mode": "HTML",
-            "disable_web_page_preview": "true",
-        }
+        _post_with_retries(
+            token,
+            {
+                "chat_id": chat_id,
+                "text": chunk,
+                "parse_mode": "HTML",
+                "disable_web_page_preview": "true",
+            },
+        )
 
-        response = _post(token, payload)
+    return True
 
-        if response.status_code == 429:
 
-            retry_after = 3
+def _post_with_retries(token, payload):
+    """POST one chunk, retrying transient failures with a backoff."""
 
-            try:
-                retry_after = int(
-                    response.json()
-                    .get("parameters", {})
-                    .get("retry_after", retry_after)
-                )
-            except (ValueError, TypeError):
-                pass
+    delay = 5
 
-            time.sleep(min(retry_after, 30))
+    for attempt in range(1, ATTEMPTS + 1):
+
+        try:
             response = _post(token, payload)
+        except TelegramError:
 
-        if not response.ok:
+            if attempt == ATTEMPTS:
+                raise
 
-            description = ""
+            logger.warning(
+                "Telegram attempt %d/%d could not connect; retrying in %ds",
+                attempt, ATTEMPTS, delay,
+            )
+            time.sleep(delay)
+            delay *= 2
+            continue
 
-            try:
-                description = response.json().get("description", "")
-            except ValueError:
-                pass
+        if response.ok:
+            return response
 
+        description = ""
+
+        try:
+            description = response.json().get("description", "")
+        except ValueError:
+            pass
+
+        if response.status_code not in RETRY_STATUS or attempt == ATTEMPTS:
             raise TelegramError(
                 f"Telegram HTTP {response.status_code}: {description}"
             )
 
-    return True
+        wait = delay
+
+        if response.status_code == 429:
+            try:
+                wait = int(
+                    response.json()
+                    .get("parameters", {})
+                    .get("retry_after", delay)
+                )
+            except (ValueError, TypeError):
+                pass
+            wait = max(1, min(wait, 30))
+
+        logger.warning(
+            "Telegram HTTP %s on attempt %d/%d; retrying in %ds",
+            response.status_code, attempt, ATTEMPTS, wait,
+        )
+        time.sleep(wait)
+        delay *= 2
+
+    raise TelegramError("Telegram send failed")
 
 
 def _post(token, payload):
