@@ -33,6 +33,7 @@ from market_context.sectors import sector_read
 from market_context.timeframe_context import SETUP_DIRECTION
 from market_context.trend_dynamics import add_trend_dynamics
 from patterns.book_double_patterns import INVALIDATION_COLUMN as DOUBLE_INVALIDATION
+from patterns.book_patterns import detect_book_patterns
 from patterns.book_triple_patterns import INVALIDATION_COLUMN as TRIPLE_INVALIDATION
 
 
@@ -47,6 +48,22 @@ CONFIRMATIONS = {
     "Bullish_Inverted_Hammer_Setup": "Bullish_Inverted_Hammer_Confirmed",
     "Bearish_Inverted_Hammer_Setup": "Bearish_Inverted_Hammer_Confirmed",
 }
+
+# Chapter 5 single-stick shapes. The specific marubozu variant is named
+# instead of the generic one, and a long candle is only mentioned when no
+# marubozu already covers it.
+CANDLE_SHAPES = (
+    ("White_Marubozu_Full", "White marubozu (full)"),
+    ("White_Marubozu_Closing", "White marubozu (closing)"),
+    ("White_Marubozu_Opening", "White marubozu (opening)"),
+    ("Black_Marubozu_Full", "Black marubozu (full)"),
+    ("Black_Marubozu_Closing", "Black marubozu (closing)"),
+    ("Black_Marubozu_Opening", "Black marubozu (opening)"),
+    ("Dragonfly_Doji", "Dragonfly doji"),
+    ("Gravestone_Doji", "Gravestone doji"),
+    ("Long_White_Candle", "Long white candle"),
+    ("Long_Black_Candle", "Long black candle"),
+)
 
 # Setups whose failure level is not in a pattern module.
 LEVELS = {
@@ -70,6 +87,9 @@ def prepare_frame(df, refresh_macro=False):
     """Run the same stack the backtest uses, without look-ahead changes."""
 
     df = add_confluence(df)
+    # Chapter 5 single-stick shapes are geometry only, so they are never
+    # gated by the trend environment and need their own detector.
+    df = detect_book_patterns(df)
     # Confirmation columns only read the next session; they are needed to say
     # whether a shape formed today still waits for the next open.
     df = add_hammer_hanging_man_confirmation(df)
@@ -265,11 +285,36 @@ def _forming_setups(df, session):
     return entries
 
 
-def _setup_lines(setups, stats):
+def _candle_text(row):
+    """The Chapter 5 single-stick shape on this candle, if there is one."""
+
+    found = []
+
+    for column, label in CANDLE_SHAPES:
+
+        value = row.get(column)
+
+        if value is None or pd.isna(value) or not bool(value):
+            continue
+
+        # A marubozu is a long candle too; report the sharper name only.
+        if column.startswith("Long_") and found:
+            continue
+
+        found.append(label)
+
+    return " · ".join(found)
+
+
+def _setup_lines(setups, stats, row=None):
     """Format today's setups with risk level and history."""
 
     if not setups:
-        return ["No pattern setup on this candle."]
+        lines = ["No trend-gated setup on this candle."]
+        candle = _candle_text(row) if row is not None else ""
+        if candle:
+            lines.append(f"Candle: {candle}")
+        return lines
 
     lines = []
     by_pattern = _stats_index(stats)
@@ -298,6 +343,10 @@ def _setup_lines(setups, stats):
 
     if len(setups) > MAX_SETUPS:
         lines.append(f"…and {len(setups) - MAX_SETUPS} more setup(s).")
+
+    candle = _candle_text(row) if row is not None else ""
+    if candle:
+        lines.append(f"Candle: {candle}")
 
     return lines
 
@@ -492,7 +541,7 @@ def build_message(df, stats, session, stale=False, sector_refresh=False):
         lines.append(f"Dynamics: <b>{dynamics}</b>")
 
     lines.append("\n<b>Patterns forming today</b>")
-    lines.extend(_setup_lines(setups, stats))
+    lines.extend(_setup_lines(setups, stats, row))
 
     lines.append("\n<b>Macro backdrop</b>")
 
