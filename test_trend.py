@@ -19,11 +19,11 @@ print(
             "Close",
             "SMMA_20",
             "SMMA_50",
-            "SMMA20_Slope_5",
-            "Price_Above_SMMA20",
-            "Market_Trend"
+            "SMMA20_Slope_2W",
+            "Price_Change_2W",
+            "Trend_2W"
         ]
     ].tail(15).round(2).to_string()
 )
 
-print("\nCurrent Trend:", results["Market_Trend"].iloc[-1])
+print("\nCurrent Trend:", results["Trend_2W"].iloc[-1])

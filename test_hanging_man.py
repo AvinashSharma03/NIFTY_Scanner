@@ -19,7 +19,7 @@ print(
     results[results["Hanging_Man_Shape"]][
         [
             "Hanging_Man_Shape",
-            "Prior_Uptrend",
+            "Market_Environment",
             "Hanging_Man_Setup"
         ]
     ].to_string()
