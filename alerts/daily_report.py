@@ -63,6 +63,9 @@ CANDLE_SHAPES = (
     ("Gravestone_Doji", "Gravestone doji"),
     ("Long_White_Candle", "Long white candle"),
     ("Long_Black_Candle", "Long black candle"),
+    ("Long_Legged_Doji", "Long-legged doji"),
+    ("Spinning_Top", "Spinning top"),
+    ("Regular_Doji", "Doji"),
 )
 
 # Setups whose failure level is not in a pattern module.
@@ -285,12 +288,20 @@ def _forming_setups(df, session):
     return entries
 
 
-def _candle_text(row):
-    """The Chapter 5 single-stick shape on this candle, if there is one."""
+def _candle_text(row, skip=()):
+    """The single-stick shape on this candle, if there is one."""
 
     found = []
 
     for column, label in CANDLE_SHAPES:
+
+        # Already reported as a setup on this candle; do not name it twice.
+        if column in skip:
+            continue
+
+        # A doji setup already named the shape; the generic doji adds nothing.
+        if column == "Regular_Doji" and any("Doji" in name for name in skip):
+            continue
 
         value = row.get(column)
 
@@ -299,6 +310,13 @@ def _candle_text(row):
 
         # A marubozu is a long candle too; report the sharper name only.
         if column.startswith("Long_") and found:
+            continue
+
+        # Every doji variant is also a regular doji (small body), so a named
+        # variant suppresses the generic one.
+        if column == "Regular_Doji" and any(
+            "doji" in label.lower() for label in found
+        ):
             continue
 
         found.append(label)
@@ -344,7 +362,8 @@ def _setup_lines(setups, stats, row=None):
     if len(setups) > MAX_SETUPS:
         lines.append(f"…and {len(setups) - MAX_SETUPS} more setup(s).")
 
-    candle = _candle_text(row) if row is not None else ""
+    shown = {entry["pattern"] for entry in setups}
+    candle = _candle_text(row, skip=shown) if row is not None else ""
     if candle:
         lines.append(f"Candle: {candle}")
 
