@@ -18,7 +18,7 @@ import json
 import logging
 import os
 import sys
-from datetime import datetime, time, timedelta, timezone
+from datetime import date, datetime, time, timedelta, timezone
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parent
@@ -48,6 +48,12 @@ MARKET_CLOSE = time(15, 30)
 # recoverable for a few days instead of being lost the moment midnight passes.
 # Three days covers a weekend: Friday's digest still goes out on Monday.
 CATCH_UP_DAYS = 3
+
+# A market holiday produces no bar, and so does a broken Yahoo feed. Nothing
+# else in the pipeline can tell them apart, so the watchdog only complains once
+# the chat has gone this many days without any digest: a normal week always
+# delivers one, and a holiday cluster stays under it.
+STALE_FEED_DAYS = 6
 
 logger = logging.getLogger("daily_alert")
 
@@ -224,7 +230,21 @@ def watchdog(token, chat_id, dry_run=False):
     today = datetime.now(IST).date()
 
     if session.date() != today:
-        # Holiday, or Yahoo never published today's bar: nothing is missing.
+        # Holiday, or Yahoo never published today's bar: nothing is missing
+        # today. But a whole week of it means the feed or the triggers are
+        # broken, and every other check would stay green and silent.
+        last = read_state().get("last_sent_session")
+
+        try:
+            quiet_days = (today - date.fromisoformat(last)).days
+        except (TypeError, ValueError):
+            quiet_days = None
+
+        if quiet_days is None or quiet_days >= STALE_FEED_DAYS:
+            return stale_feed_alarm(
+                session, today, quiet_days, token, chat_id, dry_run
+            )
+
         logger.info(
             "Watchdog: no session for %s (latest is %s); nothing to send",
             today,
@@ -266,6 +286,42 @@ def watchdog(token, chat_id, dry_run=False):
     STATE_PATH.write_text(json.dumps(state, indent=2), encoding="utf-8")
 
     return 1
+
+
+def stale_feed_alarm(session, today, quiet_days, token, chat_id, dry_run):
+    """Complain once a day when no digest has gone out for a long time."""
+
+    span = f"{quiet_days} days" if quiet_days is not None else "many days"
+    warning = (
+        "⚠️ <b>NIFTY digest has gone quiet</b>\n"
+        f"Newest bar is {session:%d %b %Y} and nothing has been sent for "
+        f"{span}. Either the market has been closed all week, or the Yahoo "
+        "feed or the scheduled triggers are broken.\n"
+        "Open Actions → Daily NIFTY alert → Run workflow to check."
+    )
+
+    if dry_run:
+        print(warning)
+        logger.info("Stale-feed watchdog dry run")
+        return 0
+
+    key = today.isoformat()
+    state = read_state()
+
+    if state.get("last_stale_alarm") != key:
+        if token and chat_id:
+            try:
+                send_message(warning, token, chat_id)
+            except TelegramError:
+                logger.exception("Watchdog: could not send the stale-feed alarm")
+
+    state["last_stale_alarm"] = key
+    STATE_PATH.write_text(json.dumps(state, indent=2), encoding="utf-8")
+    logger.error(
+        "Watchdog: newest bar is %s and no digest for %s", session.date(), span
+    )
+
+    return 0
 
 
 def notify_failure(detail, token, chat_id):
