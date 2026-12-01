@@ -409,6 +409,12 @@ def _read_text(setups, macro, htf):
 
     name = primary["pattern"].replace("_", " ").lower()
 
+    # "Bearish Harami" would otherwise read "Bearish bearish harami".
+    for prefix in ("bullish ", "bearish "):
+        if name.startswith(prefix):
+            name = name[len(prefix):]
+            break
+
     return f"<b>{direction}</b> {name} · {verdict}: " + " · ".join(tags)
 
 
@@ -484,7 +490,9 @@ def _interesting_notes(df, session, row):
     return notes
 
 
-def build_message(df, stats, session, stale=False, sector_refresh=False):
+def build_message(
+    df, stats, session, stale=False, sector_refresh=False, late=False
+):
     """Return the complete HTML message for one completed session."""
 
     session = pd.Timestamp(session)
@@ -524,6 +532,12 @@ def build_message(df, stats, session, stale=False, sector_refresh=False):
 
     if stale:
         lines.append("⚠️ <i>Data refresh failed; using cached prices.</i>\n")
+
+    if late:
+        lines.append(
+            "⚠️ <i>Late digest: this session's alert was missed when it "
+            "closed, so it is going out now.</i>\n"
+        )
 
     lines.append(f"<b>NIFTY 50 · {session:%a, %d %b %Y}</b>")
     lines.append(f"Close <b>{close:,.2f}</b>  {change_text}")

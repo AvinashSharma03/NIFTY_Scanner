@@ -43,6 +43,12 @@ STATE_PATH = ROOT / "alert_state.json"
 LOG_DIR = ROOT / "logs"
 MARKET_CLOSE = time(15, 30)
 
+# How old a never-sent session may be and still be delivered. GitHub drops
+# scheduled slots silently (whole days have gone missing), so a session is kept
+# recoverable for a few days instead of being lost the moment midnight passes.
+# Three days covers a weekend: Friday's digest still goes out on Monday.
+CATCH_UP_DAYS = 3
+
 logger = logging.getLogger("daily_alert")
 
 
@@ -152,6 +158,14 @@ def pick_session(df, requested):
     return df.index[-1]
 
 
+def catch_up_allowed(session, now):
+    """Whether an unsent session is still young enough to deliver."""
+
+    age = (now.date() - session.date()).days
+
+    return 0 <= age <= CATCH_UP_DAYS
+
+
 def drop_partial_session(df):
     """Ignore today's bar when the script is run before the close."""
 
@@ -229,7 +243,8 @@ def watchdog(token, chat_id, dry_run=False):
         "⚠️ <b>No NIFTY digest today</b>\n"
         f"The {session_text} session closed but no alert went out — every "
         "scheduled slot failed or was dropped.\n"
-        "Open Actions → Daily NIFTY alert → Run workflow to send it."
+        "It will be sent automatically on the next morning slot; to get it "
+        "now, open Actions → Daily NIFTY alert → Run workflow."
     )
 
     if dry_run:
@@ -308,15 +323,28 @@ def main():
 
         session = pick_session(df, args.date)
         now = datetime.now(IST)
+        late = False
 
-        if not args.date and session.date() != now.date():
-            logger.info(
-                "No new session yet: latest completed candle is %s. "
-                "Yahoo may not have published today's bar; the next "
-                "scheduled slot will retry.",
-                session.date(),
-            )
-            return 0
+        if not args.date:
+            if not catch_up_allowed(session, now):
+                logger.info(
+                    "Latest completed session is %s, outside the %d-day "
+                    "catch-up window; nothing to send (Yahoo may not have "
+                    "published a newer bar).",
+                    session.date(),
+                    CATCH_UP_DAYS,
+                )
+                return 0
+
+            late = session.date() != now.date()
+
+            if late:
+                logger.warning(
+                    "Catch-up: %s was never sent (%d day(s) old); "
+                    "delivering it now",
+                    session.date(),
+                    (now.date() - session.date()).days,
+                )
 
         state = read_state()
         already_sent = (
@@ -331,7 +359,7 @@ def main():
 
         frame = prepare_frame(df, refresh_macro=not args.no_refresh)
         message = build_message(
-            frame, stats, session, stale=stale,
+            frame, stats, session, stale=stale, late=late,
             sector_refresh=not args.no_refresh,
         )
 
